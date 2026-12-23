@@ -15,6 +15,11 @@ const {
     resolveVoiceSttConfig,
     transcribeTelegramAudio
 } = require('./voice-transcription');
+const {
+    buildRServicePaginationKeyboard,
+    parseRServiceCallbackData,
+    createRServicePaginationStore
+} = require('./r-service-pagination');
 require('dotenv').config();
 
 const app = express();
@@ -126,6 +131,7 @@ const pendingTimezoneInput = new Map();
 const pendingLanguageInput = new Map();
 const pendingReminderConfirmation = new Map();
 const aiBotSessions = new Map();
+const rServicePaginationStore = createRServicePaginationStore();
 const aiProviderModelsCache = new Map();
 const R_SERVICE_DEFAULT_PAGE_SIZE = 10;
 
@@ -5232,6 +5238,7 @@ app.delete('/api/ai-bots/:id', auth, blockAuditorWrite, async (req, res) => {
         aiBotSessions.forEach((_value, key) => {
             if (String(key).startsWith(`${id}:`)) aiBotSessions.delete(key);
         });
+        rServicePaginationStore.clearByBotId(id);
         res.json({ status: 'deleted' });
     } catch (error) {
         console.error('Error deleting AI bot:', error);
@@ -5484,6 +5491,81 @@ async function handleAiReminderCallback(aiBot, callbackQuery) {
     return true;
 }
 
+async function handleAiRServiceCallback(aiBot, callbackQuery) {
+    const parsed = parseRServiceCallbackData(callbackQuery?.data);
+    if (!parsed) return false;
+
+    if (parsed.type === 'noop') {
+        await answerTelegramCallbackQuery(aiBot.telegramBotToken, callbackQuery.id);
+        return true;
+    }
+
+    const chatId = callbackQuery.message?.chat?.id;
+    const messageId = callbackQuery.message?.message_id;
+    if (!chatId) {
+        await answerTelegramCallbackQuery(aiBot.telegramBotToken, callbackQuery.id);
+        return true;
+    }
+
+    const entry = rServicePaginationStore.get(parsed.token, { aiBotId: aiBot.id, chatId });
+    if (!entry) {
+        await answerTelegramCallbackQuery(aiBot.telegramBotToken, callbackQuery.id, 'Список устарел, запросите его заново');
+        return true;
+    }
+
+    try {
+        const rServiceConfig = await getRServiceConfig(aiBot.account_id);
+        if (!rServiceConfig) {
+            await answerTelegramCallbackQuery(aiBot.telegramBotToken, callbackQuery.id, 'R-Service не подключён');
+            return true;
+        }
+        const result = await executeRServiceQuery(rServiceConfig, {
+            ...entry.query,
+            offset: parsed.offset,
+            limit: entry.pageSize
+        });
+        rServicePaginationStore.updateTotal(parsed.token, result.total);
+        setAiBotRServiceState(aiBot.id, chatId, {
+            query: entry.query,
+            pageSize: entry.pageSize,
+            nextOffset: result.offset + result.items.length,
+            total: result.total
+        });
+        const responseChunks = formatRServiceRequestChunks(result.items, rServiceConfig, result.total, result.offset);
+        const replyMarkup = buildRServicePaginationKeyboard({
+            token: parsed.token,
+            offset: result.offset,
+            pageSize: entry.pageSize,
+            itemCount: result.items.length,
+            total: result.total
+        });
+        if (responseChunks.length === 1 && messageId) {
+            const edited = await editTelegramMessage(aiBot.telegramBotToken, chatId, messageId, responseChunks[0], {
+                disable_web_page_preview: true,
+                ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+            });
+            if (!edited.success) {
+                await sendTelegramMessage(aiBot.telegramBotToken, chatId, responseChunks[0], {
+                    disable_web_page_preview: true,
+                    ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+                });
+            }
+        } else {
+            for (let idx = 0; idx < responseChunks.length; idx += 1) {
+                await sendTelegramMessage(aiBot.telegramBotToken, chatId, responseChunks[idx], {
+                    disable_web_page_preview: true,
+                    ...(idx === responseChunks.length - 1 && replyMarkup ? { reply_markup: replyMarkup } : {})
+                });
+            }
+        }
+        await answerTelegramCallbackQuery(aiBot.telegramBotToken, callbackQuery.id);
+    } catch (error) {
+        console.error('[AI Bot] R-Service pagination callback error:', error.message);
+        await answerTelegramCallbackQuery(aiBot.telegramBotToken, callbackQuery.id, 'Не удалось загрузить страницу');
+    }
+    return true;
+}
+
 app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
     const aiBotId = parseInt(req.params.id, 10);
     if (!Number.isInteger(aiBotId) || aiBotId < 1) {
@@ -5502,7 +5584,10 @@ app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
         const update = req.body || {};
         const callbackQuery = update.callback_query;
         if (callbackQuery) {
-            await handleAiReminderCallback(aiBot, callbackQuery);
+            const handled = await handleAiRServiceCallback(aiBot, callbackQuery);
+            if (!handled) {
+                await handleAiReminderCallback(aiBot, callbackQuery);
+            }
             return res.json({ ok: true });
         }
 
@@ -5714,14 +5799,34 @@ app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
                         const pageSize = rServiceAction.type === 'page'
                             ? (previousRServiceState?.pageSize || R_SERVICE_DEFAULT_PAGE_SIZE)
                             : Math.min(100, Math.max(1, Number(baseQuery.limit) || R_SERVICE_DEFAULT_PAGE_SIZE));
+                        const storedQuery = { ...baseQuery, offset: undefined };
                         setAiBotRServiceState(aiBot.id, chatId, {
-                            query: { ...baseQuery, offset: undefined },
+                            query: storedQuery,
                             pageSize,
                             nextOffset: result.offset + result.items.length,
                             total: result.total
                         });
+                        const pageToken = rServicePaginationStore.save({
+                            aiBotId: aiBot.id,
+                            chatId,
+                            query: storedQuery,
+                            pageSize,
+                            total: result.total
+                        });
+                        const replyMarkup = buildRServicePaginationKeyboard({
+                            token: pageToken,
+                            offset: result.offset,
+                            pageSize,
+                            itemCount: result.items.length,
+                            total: result.total
+                        });
                         const responseChunks = formatRServiceRequestChunks(result.items, rServiceConfig, result.total, result.offset);
-                        for (const chunk of responseChunks) await sendTelegramMessage(aiBot.telegramBotToken, chatId, chunk);
+                        for (let idx = 0; idx < responseChunks.length; idx += 1) {
+                            await sendTelegramMessage(aiBot.telegramBotToken, chatId, responseChunks[idx], {
+                                disable_web_page_preview: true,
+                                ...(idx === responseChunks.length - 1 && replyMarkup ? { reply_markup: replyMarkup } : {})
+                            });
+                        }
                         responseText = responseChunks.join('\n\n');
                     }
                     if (rServiceAction.type === 'request' || rServiceAction.type === 'count') {
@@ -7882,6 +7987,27 @@ async function sendTelegramMessage(botToken, chatId, text, options = {}) {
         const errDetail = error.response?.data || error.message;
         console.error('[Telegram] Send message error:', errDetail);
         return { success: false, error: errDetail };
+    }
+}
+
+async function editTelegramMessage(botToken, chatId, messageId, text, options = {}) {
+    try {
+        const payload = {
+            chat_id: chatId,
+            message_id: messageId,
+            text: text,
+            parse_mode: 'HTML',
+            ...options
+        };
+        const response = await axios.post(`https://api.telegram.org/bot${botToken}/editMessageText`, payload);
+        return { success: true, response: response.data };
+    } catch (error) {
+        const description = String(error.response?.data?.description || error.message || '');
+        if (/message is not modified/i.test(description)) {
+            return { success: true, notModified: true };
+        }
+        console.error('[Telegram] Edit message error:', error.response?.data || error.message);
+        return { success: false, error: description };
     }
 }
 
