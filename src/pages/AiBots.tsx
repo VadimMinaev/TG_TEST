@@ -50,6 +50,10 @@ const DEFAULT_FORM: AiBotForm = {
 
 function getInitial(name: string) { return (name || '?')[0].toUpperCase(); }
 
+function sameId(a: number | string | null | undefined, b: number | string | null | undefined) {
+  return a != null && b != null && String(a) === String(b);
+}
+
 function SecretValue({ value }: { value: string }) {
   const [show, setShow] = useState(false);
   if (!value) return <span className="fv-empty">—</span>;
@@ -90,7 +94,7 @@ export function AiBots() {
     : (MODEL_OPTIONS[provider] || []);
   const isCustomModel = form.model ? !providerModels.includes(form.model) : false;
   const showCustomModelInput = forceCustomModelInput || isCustomModel;
-  const selectedBot = useMemo(() => bots.find((b) => b.id === selectedId) || null, [bots, selectedId]);
+  const selectedBot = useMemo(() => bots.find((b) => sameId(b.id, selectedId)) || null, [bots, selectedId]);
 
   const loadBots = async () => {
     try {
@@ -99,7 +103,7 @@ export function AiBots() {
       setBots(data);
       const isMobile = typeof window !== 'undefined' && window.innerWidth < 860;
       if (data.length) {
-        if (!isMobile && (selectedId == null || !data.some((i) => i.id === selectedId))) {
+        if (!isMobile && (selectedId == null || !data.some((i) => sameId(i.id, selectedId)))) {
           setSelectedId(data[0].id);
         }
       } else {
@@ -187,7 +191,7 @@ export function AiBots() {
       setSaving(true);
       if (editingId && editingId !== -1) {
         const u = await api.updateAiBot(editingId, payload);
-        setBots((p) => p.map((i) => i.id === u.id ? u : i)); setSelectedId(u.id); setEditingId(null);
+        setBots((p) => p.map((i) => sameId(i.id, u.id) ? u : i)); setSelectedId(u.id); setEditingId(null);
         addToast('AI бот обновлен', 'success');
       } else {
         const c = await api.createAiBot(payload);
@@ -200,7 +204,7 @@ export function AiBots() {
 
   const handleDelete = async (bot: AiBot) => {
     if (!confirm(`Удалить "${bot.name}"?`)) return;
-    try { await api.deleteAiBot(bot.id); setBots((p) => p.filter((i) => i.id !== bot.id)); if (selectedId === bot.id) { setSelectedId(null); setEditingId(null); } addToast('Удален', 'success'); }
+    try { await api.deleteAiBot(bot.id); setBots((p) => p.filter((i) => !sameId(i.id, bot.id))); if (sameId(selectedId, bot.id)) { setSelectedId(null); setEditingId(null); } addToast('Удален', 'success'); }
     catch (e: any) { addToast(e.message || 'Ошибка', 'error'); }
   };
 
@@ -209,7 +213,7 @@ export function AiBots() {
     try {
       setWebhookBusy(true);
       const r = await api.setAiBotWebhook(selectedBot.id);
-      setBots((p) => p.map((i) => i.id === selectedBot.id ? { ...i, webhookSet: true, webhookUrl: r.webhookUrl } : i));
+      setBots((p) => p.map((i) => sameId(i.id, selectedBot.id) ? { ...i, webhookSet: true, webhookUrl: r.webhookUrl } : i));
       addToast('Webhook установлен', 'success');
     } catch (e: any) { addToast(e.message || 'Ошибка webhook', 'error'); }
     finally { setWebhookBusy(false); }
@@ -220,7 +224,7 @@ export function AiBots() {
     try {
       setWebhookBusy(true);
       await api.deleteAiBotWebhook(selectedBot.id);
-      setBots((p) => p.map((i) => i.id === selectedBot.id ? { ...i, webhookSet: false, webhookUrl: '' } : i));
+      setBots((p) => p.map((i) => sameId(i.id, selectedBot.id) ? { ...i, webhookSet: false, webhookUrl: '' } : i));
       addToast('Webhook удален', 'success');
     } catch (e: any) { addToast(e.message || 'Ошибка', 'error'); }
     finally { setWebhookBusy(false); }
@@ -248,7 +252,7 @@ export function AiBots() {
           ) : bots.length === 0 ? (
             <div className="fp-empty">AI ботов нет</div>
           ) : bots.map((bot) => (
-            <div key={bot.id} className={`fp-bot-item ${selectedId === bot.id ? 'active' : ''}`}
+            <div key={bot.id} className={`fp-bot-item ${sameId(selectedId, bot.id) ? 'active' : ''}`}
               onClick={() => { setSelectedId(bot.id); setEditingId(null); }}>
               <div className="fp-bot-avatar">{getInitial(bot.name)}</div>
               <div className="fp-bot-info">

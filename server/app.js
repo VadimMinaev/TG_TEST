@@ -3418,11 +3418,16 @@ app.post('/api/bots/:id/run', auth, blockAuditorWrite, async (req, res) => {
 
 // ============ AI BOTS (TELEGRAM -> GEMINI) API ============
 
+function normalizeAiBotId(value) {
+    const numeric = Number(value);
+    return Number.isSafeInteger(numeric) ? numeric : value;
+}
+
 async function loadAiBotsCache() {
     if (process.env.DATABASE_URL && db && typeof db.query === 'function') {
         try {
             const result = await db.query('SELECT id, data, account_id FROM ai_bots');
-            aiBotsCache = result.rows.map((row) => ({ ...row.data, id: row.id, account_id: row.account_id }));
+            aiBotsCache = result.rows.map((row) => ({ ...row.data, id: normalizeAiBotId(row.id), account_id: row.account_id }));
         } catch (e) {
             console.error('Error loading AI bots cache:', e);
             aiBotsCache = [];
@@ -5067,7 +5072,7 @@ async function fetchAiBotForWebhook(aiBotId) {
         const result = await db.query('SELECT id, data, account_id FROM ai_bots WHERE id = $1', [aiBotId]);
         if (result.rows.length === 0) return null;
         const row = result.rows[0];
-        return { ...row.data, id: row.id, account_id: row.account_id };
+        return { ...row.data, id: normalizeAiBotId(row.id), account_id: row.account_id };
     }
     return aiBotsCache.find((item) => item.id === aiBotId) || null;
 }
@@ -5100,7 +5105,7 @@ app.get('/api/ai-bots', auth, async (req, res) => {
                 ? db.query('SELECT id, data FROM ai_bots WHERE account_id = $1 ORDER BY id DESC', [accountId])
                 : db.query('SELECT id, data FROM ai_bots ORDER BY id DESC');
             const result = await query;
-            return res.json(result.rows.map((row) => ({ ...row.data, id: row.id })));
+            return res.json(result.rows.map((row) => ({ ...row.data, id: normalizeAiBotId(row.id) })));
         }
         return res.json(aiBotsCache);
     } catch (error) {
@@ -5119,7 +5124,7 @@ app.get('/api/ai-bots/:id', auth, async (req, res) => {
                 : db.query('SELECT id, data FROM ai_bots WHERE id = $1', [id]);
             const result = await query;
             if (result.rows.length === 0) return res.status(404).json({ error: 'AI bot not found' });
-            return res.json({ ...result.rows[0].data, id: result.rows[0].id });
+            return res.json({ ...result.rows[0].data, id: normalizeAiBotId(result.rows[0].id) });
         }
 
         const aiBot = aiBotsCache.find((item) => item.id === id);
@@ -5257,7 +5262,7 @@ app.post('/api/ai-bots/:id/webhook', auth, blockAuditorWrite, async (req, res) =
                 : db.query('SELECT id, data FROM ai_bots WHERE id = $1', [id]);
             const result = await query;
             if (result.rows.length === 0) return res.status(404).json({ error: 'AI bot not found' });
-            aiBot = { ...result.rows[0].data, id: result.rows[0].id };
+            aiBot = { ...result.rows[0].data, id: normalizeAiBotId(result.rows[0].id) };
         } else {
             aiBot = aiBotsCache.find((item) => item.id === id);
             if (!aiBot) return res.status(404).json({ error: 'AI bot not found' });
@@ -5315,7 +5320,7 @@ app.delete('/api/ai-bots/:id/webhook', auth, blockAuditorWrite, async (req, res)
                 : db.query('SELECT id, data FROM ai_bots WHERE id = $1', [id]);
             const result = await query;
             if (result.rows.length === 0) return res.status(404).json({ error: 'AI bot not found' });
-            aiBot = { ...result.rows[0].data, id: result.rows[0].id };
+            aiBot = { ...result.rows[0].data, id: normalizeAiBotId(result.rows[0].id) };
         } else {
             aiBot = aiBotsCache.find((item) => item.id === id);
             if (!aiBot) return res.status(404).json({ error: 'AI bot not found' });
