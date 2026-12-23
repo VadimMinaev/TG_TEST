@@ -24,9 +24,27 @@ const MODEL_OPTIONS: Record<'gemini' | 'groq' | 'openai' | 'openrouter' | 'custo
   custom: [],
 };
 
+const STT_PROVIDER_MODELS: Record<'groq' | 'openai' | 'gemini' | 'openrouter' | 'custom', string> = {
+  groq: 'whisper-large-v3-turbo',
+  openai: 'whisper-1',
+  gemini: 'gemini-2.0-flash',
+  openrouter: 'google/gemini-2.5-flash-lite',
+  custom: 'whisper-1',
+};
+
+const STT_PROVIDER_LABELS: Record<string, string> = {
+  '': 'Авто (провайдер бота)',
+  groq: 'Groq Whisper',
+  openai: 'OpenAI Whisper',
+  gemini: 'Gemini',
+  openrouter: 'OpenRouter',
+  custom: 'Свой (OpenAI /audio/transcriptions)',
+};
+
 const DEFAULT_FORM: AiBotForm = {
   name: '', enabled: true, provider: 'gemini', telegramBotToken: '', apiKey: '',
   model: PROVIDER_MODELS.gemini, apiBase: '', systemPrompt: '', allowVoice: true,
+  voiceSttProvider: '', voiceSttApiKey: '', voiceSttModel: '', voiceSttApiBase: '',
   webhookUrl: '', webhookSet: false,
 };
 
@@ -63,6 +81,7 @@ export function AiBots() {
   const [openRouterModelsLoaded, setOpenRouterModelsLoaded] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [showSttApiKey, setShowSttApiKey] = useState(false);
   const [webhookBusy, setWebhookBusy] = useState(false);
 
   const provider = (form.provider || 'gemini') as keyof typeof MODEL_OPTIONS;
@@ -116,16 +135,20 @@ export function AiBots() {
     }
   }, [searchParams, setSearchParams]);
 
-  const handleStartCreate = () => { setSelectedId(null); setEditingId(-1); setForm(DEFAULT_FORM); setForceCustomModelInput(false); setShowApiKey(false); setShowToken(false); };
+  const handleStartCreate = () => { setSelectedId(null); setEditingId(-1); setForm(DEFAULT_FORM); setForceCustomModelInput(false); setShowApiKey(false); setShowToken(false); setShowSttApiKey(false); };
 
   const handleEdit = (bot: AiBot) => {
     const p = bot.provider || 'gemini';
-    setSelectedId(bot.id); setEditingId(bot.id); setForceCustomModelInput(false); setShowApiKey(false); setShowToken(false);
+    setSelectedId(bot.id); setEditingId(bot.id); setForceCustomModelInput(false); setShowApiKey(false); setShowToken(false); setShowSttApiKey(false);
     setForm({
       name: bot.name || '', enabled: bot.enabled ?? true, provider: p,
       telegramBotToken: bot.telegramBotToken || '', apiKey: bot.apiKey || bot.geminiApiKey || '',
       model: bot.model || bot.geminiModel || PROVIDER_MODELS[p], apiBase: bot.apiBase || '',
       systemPrompt: bot.systemPrompt || '', allowVoice: bot.allowVoice ?? true,
+      voiceSttProvider: bot.voiceSttProvider || '',
+      voiceSttApiKey: bot.voiceSttApiKey || '',
+      voiceSttModel: bot.voiceSttModel || '',
+      voiceSttApiBase: bot.voiceSttApiBase || '',
       webhookSet: bot.webhookSet ?? false, webhookUrl: bot.webhookUrl || '',
       created_at: bot.created_at, updated_at: bot.updated_at, authorId: bot.authorId,
       geminiApiKey: bot.geminiApiKey, geminiModel: bot.geminiModel,
@@ -139,6 +162,14 @@ export function AiBots() {
     if (!form.apiKey.trim()) { addToast('Введите API Key', 'error'); return; }
     if (form.provider === 'custom' && !(form.apiBase || '').trim()) { addToast('Введите URL API', 'error'); return; }
     if (!form.model.trim()) { addToast('Введите модель', 'error'); return; }
+    if (form.allowVoice && form.voiceSttProvider === 'custom' && !(form.voiceSttApiBase || '').trim()) {
+      addToast('Введите URL API для STT', 'error');
+      return;
+    }
+    if (form.allowVoice && form.voiceSttProvider && form.voiceSttProvider !== 'custom' && form.voiceSttProvider !== form.provider && !(form.voiceSttApiKey || '').trim()) {
+      addToast('Введите API Key для распознавания голоса (STT)', 'error');
+      return;
+    }
 
     const payload = {
       name: form.name.trim(), enabled: !!form.enabled,
@@ -146,6 +177,10 @@ export function AiBots() {
       telegramBotToken: form.telegramBotToken.trim(), apiKey: form.apiKey.trim(),
       model: form.model.trim(), apiBase: form.apiBase?.trim() || '',
       systemPrompt: (form.systemPrompt || '').trim(), allowVoice: !!form.allowVoice,
+      voiceSttProvider: (form.voiceSttProvider || '') as AiBot['voiceSttProvider'],
+      voiceSttApiKey: (form.voiceSttApiKey || '').trim(),
+      voiceSttModel: (form.voiceSttModel || '').trim(),
+      voiceSttApiBase: (form.voiceSttApiBase || '').trim(),
     };
 
     try {
@@ -345,6 +380,88 @@ export function AiBots() {
                   <label className="fp-toggle"><input type="checkbox" checked={!!form.allowVoice} onChange={(e) => setForm((p) => ({ ...p, allowVoice: e.target.checked }))} /><div className="fp-toggle-track"><div className="fp-toggle-thumb" /></div></label>
                 </div>
               </div>
+
+              {form.allowVoice && (
+                <div className="fp-section">
+                  <div className="fp-section-title">Распознавание голоса (STT)</div>
+                  <div className="fp-fields-grid">
+                    <div className="fp-field span2">
+                      <label className="fp-label">STT провайдер</label>
+                      <select
+                        className="fp-select"
+                        value={form.voiceSttProvider || ''}
+                        onChange={(e) => {
+                          const next = (e.target.value || '') as AiBot['voiceSttProvider'];
+                          setForm((p) => ({
+                            ...p,
+                            voiceSttProvider: next,
+                            voiceSttModel: next ? STT_PROVIDER_MODELS[next] : '',
+                            voiceSttApiBase: next === 'custom' ? p.voiceSttApiBase : '',
+                          }));
+                        }}
+                      >
+                        <option value="">Авто (провайдер бота)</option>
+                        <option value="groq">Groq Whisper (бесплатно)</option>
+                        <option value="openai">OpenAI Whisper</option>
+                        <option value="gemini">Gemini</option>
+                        <option value="openrouter">OpenRouter</option>
+                        <option value="custom">Свой (OpenAI /audio/transcriptions)</option>
+                      </select>
+                      <span className="fp-hint">Голосовое переводится в текст до отправки модели (работают чат, напоминания и R-Service)</span>
+                    </div>
+
+                    {form.voiceSttProvider && (
+                      <>
+                        {form.voiceSttProvider === 'custom' && (
+                          <div className="fp-field span2">
+                            <label className="fp-label">STT URL API (Base URL) <span className="fp-required">*</span></label>
+                            <input
+                              className="fp-input mono"
+                              value={form.voiceSttApiBase || ''}
+                              onChange={(e) => setForm((p) => ({ ...p, voiceSttApiBase: e.target.value }))}
+                              placeholder="https://example.com/v1"
+                            />
+                            <span className="fp-hint">Базовый адрес API с поддержкой /audio/transcriptions</span>
+                          </div>
+                        )}
+                        <div className="fp-field">
+                          <label className="fp-label">
+                            STT API Key{form.voiceSttProvider !== 'custom' && form.voiceSttProvider !== form.provider ? <> <span className="fp-required">*</span></> : null}
+                          </label>
+                          <div className="fp-input-wrap">
+                            <input
+                              className="fp-input mono"
+                              type={showSttApiKey ? 'text' : 'password'}
+                              value={form.voiceSttApiKey || ''}
+                              onChange={(e) => setForm((p) => ({ ...p, voiceSttApiKey: e.target.value }))}
+                              placeholder={form.voiceSttProvider === 'groq' ? 'gsk_...' : form.voiceSttProvider === 'openrouter' ? 'sk-or-v1-...' : 'sk-...'}
+                            />
+                            <button type="button" className="fp-eye" onClick={() => setShowSttApiKey(!showSttApiKey)}>
+                              {showSttApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          </div>
+                          <span className="fp-hint">
+                            {form.voiceSttProvider === 'groq' ? (
+                              <>Бесплатный ключ на <a href="https://console.groq.com/keys" target="_blank" rel="noopener" className="fp-link">console.groq.com/keys</a></>
+                            ) : (
+                              'Если провайдер совпадает с основным, можно оставить пустым'
+                            )}
+                          </span>
+                        </div>
+                        <div className="fp-field">
+                          <label className="fp-label">STT модель</label>
+                          <input
+                            className="fp-input mono"
+                            value={form.voiceSttModel || ''}
+                            onChange={(e) => setForm((p) => ({ ...p, voiceSttModel: e.target.value }))}
+                            placeholder={STT_PROVIDER_MODELS[form.voiceSttProvider]}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </form>
 
             <div className="fp-footer">
@@ -408,6 +525,27 @@ export function AiBots() {
                 <div className="fp-status-row">
                   <div className="fp-status-item"><div className="fp-label">Бот</div><span className={`fp-badge ${selectedBot.enabled ? 'on' : 'off'}`}><span className="fp-badge-dot" />{selectedBot.enabled ? 'Активен' : 'Выключен'}</span></div>
                   <div className="fp-status-item"><div className="fp-label">Webhook</div><span className={`fp-badge ${selectedBot.webhookSet ? 'on' : 'off'}`}><span className="fp-badge-dot" />{selectedBot.webhookSet ? 'Установлен' : 'Не установлен'}</span></div>
+                  {selectedBot.allowVoice && (
+                    <div className="fp-status-item span2">
+                      <div className="fp-label">Распознавание голоса (STT)</div>
+                      <div className="fp-fv mono small">
+                        {STT_PROVIDER_LABELS[selectedBot.voiceSttProvider || ''] || selectedBot.voiceSttProvider}
+                        {selectedBot.voiceSttProvider && selectedBot.voiceSttModel ? ` / ${selectedBot.voiceSttModel}` : ''}
+                      </div>
+                    </div>
+                  )}
+                  {selectedBot.allowVoice && selectedBot.voiceSttProvider === 'custom' && selectedBot.voiceSttApiBase && (
+                    <div className="fp-status-item span2">
+                      <div className="fp-label">STT API Base URL</div>
+                      <div className="fp-fv mono small">{selectedBot.voiceSttApiBase}</div>
+                    </div>
+                  )}
+                  {selectedBot.allowVoice && selectedBot.voiceSttApiKey && (
+                    <div className="fp-status-item span2">
+                      <div className="fp-label">STT API Key</div>
+                      <div className="fp-fv secret"><SecretValue value={selectedBot.voiceSttApiKey} /></div>
+                    </div>
+                  )}
                   {selectedBot.webhookSet && (
                     <div className="fp-status-item span2"><div className="fp-label">URL Webhook</div><div className="fp-fv mono small">{webhookUrl}</div></div>
                   )}

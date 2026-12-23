@@ -1,4 +1,4 @@
-import{r as a,j as e,b as d}from"./index-CBXLhy1O.js";import{A as h}from"./AIFieldAssist-T2M4_S5L.js";import"./ai-assistant-context-B00liS9P.js";function C(){const[l,m]=a.useState('payload.category === "incident"'),[r,u]=a.useState(`{
+import{r as a,j as e,b as d}from"./index-BMX7D5sy.js";import{A as h}from"./AIFieldAssist-At7UH3KH.js";import"./ai-assistant-context-BvsA9-pY.js";function C(){const[l,m]=a.useState('payload.category === "incident"'),[r,u]=a.useState(`{
   "team_id": 40,
   "category": "incident",
   "impact": "medium",

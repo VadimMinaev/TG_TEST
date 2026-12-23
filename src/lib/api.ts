@@ -148,6 +148,10 @@ export interface AiBot {
   geminiModel?: string;
   systemPrompt?: string;
   allowVoice: boolean;
+  voiceSttProvider?: '' | 'groq' | 'openai' | 'gemini' | 'openrouter' | 'custom';
+  voiceSttApiKey?: string;
+  voiceSttModel?: string;
+  voiceSttApiBase?: string;
   webhookUrl?: string;
   webhookSet?: boolean;
   created_at?: string;

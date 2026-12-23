@@ -10,6 +10,11 @@ const { parseSimpleRServiceCountIntent, parseSimpleRServiceCountFollowUp } = req
 const { findBestReferenceMatches } = require('./r-service-reference-match');
 const { canonicalizeRServiceField, normalizeRServiceFilterValue } = require('./r-service-query-normalization');
 const { applyLocalFilters } = require('./r-service-local-filter');
+const {
+    normalizeVoiceSttFields,
+    resolveVoiceSttConfig,
+    transcribeTelegramAudio
+} = require('./voice-transcription');
 require('dotenv').config();
 
 const app = express();
@@ -3432,6 +3437,7 @@ function normalizeAiBot(input = {}) {
             : (provider === 'openai' ? 'gpt-4o-mini' : (provider === 'openrouter' ? 'openai/gpt-4o-mini' : (provider === 'custom' ? '' : 'gemini-2.0-flash')));
     const model = String(input.model || input.geminiModel || defaultModel).trim();
     const apiBase = String(input.apiBase || '').trim();
+    const voiceStt = normalizeVoiceSttFields(input);
     return {
         id: input.id,
         name: String(input.name || '').trim(),
@@ -3446,6 +3452,7 @@ function normalizeAiBot(input = {}) {
         geminiModel: model,
         systemPrompt: String(input.systemPrompt || ''),
         allowVoice: input.allowVoice !== false,
+        ...voiceStt,
         webhookUrl: String(input.webhookUrl || ''),
         webhookSet: Boolean(input.webhookSet),
         created_at: input.created_at || new Date().toISOString(),
@@ -5133,6 +5140,12 @@ app.post('/api/ai-bots', auth, blockAuditorWrite, async (req, res) => {
         if (!payload.telegramBotToken) return res.status(400).json({ error: 'telegramBotToken is required' });
         if (!payload.apiKey) return res.status(400).json({ error: 'apiKey is required' });
         if (!payload.model) return res.status(400).json({ error: 'model is required' });
+        if (payload.voiceSttProvider === 'custom' && !payload.voiceSttApiBase) {
+            return res.status(400).json({ error: 'voiceSttApiBase is required for custom STT provider' });
+        }
+        if (payload.voiceSttProvider && payload.voiceSttProvider !== 'custom' && payload.voiceSttProvider !== payload.provider && !payload.voiceSttApiKey) {
+            return res.status(400).json({ error: 'voiceSttApiKey is required for selected STT provider' });
+        }
 
         if (process.env.DATABASE_URL && db && typeof db.query === 'function') {
             await db.query('INSERT INTO ai_bots (id, data, account_id) VALUES ($1, $2, $3)', [payload.id, payload, accountId]);
@@ -5176,6 +5189,12 @@ app.put('/api/ai-bots/:id', auth, blockAuditorWrite, async (req, res) => {
         if (!updated.telegramBotToken) return res.status(400).json({ error: 'telegramBotToken is required' });
         if (!updated.apiKey) return res.status(400).json({ error: 'apiKey is required' });
         if (!updated.model) return res.status(400).json({ error: 'model is required' });
+        if (updated.voiceSttProvider === 'custom' && !updated.voiceSttApiBase) {
+            return res.status(400).json({ error: 'voiceSttApiBase is required for custom STT provider' });
+        }
+        if (updated.voiceSttProvider && updated.voiceSttProvider !== 'custom' && updated.voiceSttProvider !== updated.provider && !updated.voiceSttApiKey) {
+            return res.status(400).json({ error: 'voiceSttApiKey is required for selected STT provider' });
+        }
 
         if (process.env.DATABASE_URL && db && typeof db.query === 'function') {
             const query = accountId != null
@@ -5544,9 +5563,35 @@ app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
             hasPreviousQuery: Boolean(previousRServiceState)
         };
 
-        const directRServiceCountAction = !hasVoice && !hasPhoto
-            ? (parseSimpleRServiceCountIntent(text)
-                || parseSimpleRServiceCountFollowUp(text, getAiBotRServiceCountState(aiBot.id, chatId)))
+        let effectiveText = text;
+        let audioPayload = null;
+        let chatActionSent = false;
+        if (hasVoice) {
+            await sendTelegramChatAction(aiBot.telegramBotToken, chatId, 'typing');
+            chatActionSent = true;
+            const fileId = message.voice?.file_id || message.audio?.file_id;
+            const mime = message.voice ? 'audio/ogg' : (message.audio?.mime_type || 'audio/ogg');
+            if (fileId) {
+                audioPayload = await downloadTelegramFileAsBase64(aiBot.telegramBotToken, fileId, mime);
+            }
+            if (audioPayload) {
+                const sttConfig = resolveVoiceSttConfig(aiBot);
+                if (sttConfig.mode === 'stt') {
+                    const transcript = await transcribeTelegramAudio(sttConfig, audioPayload);
+                    console.log('[AI Bot] Voice transcribed:', {
+                        botId: aiBot.id,
+                        provider: sttConfig.provider,
+                        length: transcript.length
+                    });
+                    effectiveText = text ? `${text}\n\n${transcript}` : transcript;
+                    audioPayload = null;
+                }
+            }
+        }
+
+        const directRServiceCountAction = !audioPayload && !hasPhoto && Boolean(effectiveText)
+            ? (parseSimpleRServiceCountIntent(effectiveText)
+                || parseSimpleRServiceCountFollowUp(effectiveText, getAiBotRServiceCountState(aiBot.id, chatId)))
             : null;
         if (directRServiceCountAction) {
             let responseText;
@@ -5559,27 +5604,20 @@ app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
                 responseText = `Не удалось выполнить запрос к R-Service: ${error.message}`;
             }
             await sendTelegramMessage(aiBot.telegramBotToken, chatId, responseText);
-            pushAiBotSessionMessage(aiBot.id, chatId, 'user', text);
+            pushAiBotSessionMessage(aiBot.id, chatId, 'user', effectiveText);
             pushAiBotSessionMessage(aiBot.id, chatId, 'assistant', responseText.replace(/<[^>]+>/g, ''));
             return res.json({ ok: true });
         }
 
-        if (!hasVoice && !hasPhoto && telegramUser && isAiReminderListIntent(text)) {
+        if (!audioPayload && !hasPhoto && Boolean(effectiveText) && telegramUser && isAiReminderListIntent(effectiveText)) {
             const listResult = await sendAiReminderList(aiBot.telegramBotToken, chatId, telegramUser);
-            pushAiBotSessionMessage(aiBot.id, chatId, 'user', text);
+            pushAiBotSessionMessage(aiBot.id, chatId, 'user', effectiveText);
             pushAiBotSessionMessage(aiBot.id, chatId, 'assistant', listResult.sessionText);
             return res.json({ ok: true });
         }
 
-        await sendTelegramChatAction(aiBot.telegramBotToken, chatId, hasVoice ? 'record_voice' : 'typing');
-
-        let audioPayload = null;
-        if (hasVoice) {
-            const fileId = message.voice?.file_id || message.audio?.file_id;
-            const mime = message.voice ? 'audio/ogg' : (message.audio?.mime_type || 'audio/ogg');
-            if (fileId) {
-                audioPayload = await downloadTelegramFileAsBase64(aiBot.telegramBotToken, fileId, mime);
-            }
+        if (!chatActionSent) {
+            await sendTelegramChatAction(aiBot.telegramBotToken, chatId, 'typing');
         }
 
         let imagePayload = null;
@@ -5594,7 +5632,7 @@ app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
             }
         }
 
-        const aiResponse = await runAiProviderForAiBot(aiBot, chatId, text, {
+        const aiResponse = await runAiProviderForAiBot(aiBot, chatId, effectiveText, {
             audioData: audioPayload,
             imageData: imagePayload,
             reminderContext,
@@ -5698,7 +5736,7 @@ app.post('/api/telegram/ai/:id/webhook', async (req, res) => {
         }
         aiText = stripRServiceMarkers(aiText);
 
-        pushAiBotSessionMessage(aiBot.id, chatId, 'user', text);
+        pushAiBotSessionMessage(aiBot.id, chatId, 'user', effectiveText || (hasVoice ? '[Голосовое сообщение]' : ''));
         if (assistantSessionText || aiText) {
             pushAiBotSessionMessage(aiBot.id, chatId, 'assistant', assistantSessionText || aiText);
         }
